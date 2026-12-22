@@ -652,7 +652,9 @@ class Handler(BaseHTTPRequestHandler):
                     player = coach.load_player(q["site"], q["user"])
                     n = len(learn_path._proof(player))
                     v = learn_path.view(player)
-                    if len(learn_path._proof(player)) != n:   # a game target just started: keep its start time
+                    k = len(player.get("sessions", []))
+                    v["session"] = learn_path.session(player, v)
+                    if len(learn_path._proof(player)) != n or len(player["sessions"]) != k:   # new game target / new session
                         coach.save_player(player)
                 return self.send_json(v)
             if u.path == "/api/drills":

@@ -76,7 +76,7 @@ $('#refresh').onclick = () => start({ site: S.site, username: S.user, goal: '', 
 $('#to-summary').onclick = () => showSummary();
 
 // ================================================================ open a player → summary
-async function openPlayer(site, user) {
+async function openPlayer(site, user, tab = 'drill') {
   const data = await api(`/api/player?site=${site}&user=${encodeURIComponent(user)}`);
   if (!data.profile) {
     $('#username').value = user; $('#progress').hidden = false; $('#progress-text').textContent = `Press Analyse to read ${user}'s games.`;
@@ -87,7 +87,7 @@ async function openPlayer(site, user) {
   $('#bar-who').innerHTML = `${esc(data.username)}<span class="rating">${data.profile.rating_now ?? ''}</span>`;
   $('#bar-goal').textContent = data.goal || 'Set a goal';
   renderPlanDialog(); renderTables(); renderChat();
-  showSummary();
+  await enterDesk(null, tab);
 }
 
 async function loadPool() { S.pool = await api('/api/puzzles/themes').catch(() => ({})); }
@@ -169,6 +169,7 @@ async function enterDesk(tags, tab = 'drill') {
     S.L = await api('/api/learn/focus', { site: S.site, user: S.user, tags: mine === coachPicks ? [] : tags }).catch(() => null);
   }
   S.focus = [];
+  S.sess = { step: 'progress', done: [] }; S.session = null;
   show('app');
   applyFocus(); sizeGraph();
   if (S.data.games[0]) await openGame(S.data.games[0].id, 0);
@@ -286,13 +287,13 @@ function drawGraph() {
   const pts = c.map((v, i) => `${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join(' ');
   const marks = g.analysis.mistakes.map(m => {
     const i = Math.min(n, m.ply + 1);
-    return `<circle cx="${X(i)}" cy="${Y(c[i])}" r="7" class="gm" data-ply="${m.ply}" fill="var(--${m.severity === 'inaccuracy' ? 'inacc' : m.severity})" stroke="var(--felt-2)" stroke-width="2.5"><title>${m.move_no}. ${esc(m.played)}${GLYPH[m.severity]}</title></circle>`;
+    return `<circle cx="${X(i)}" cy="${Y(c[i])}" r="7" class="gm" data-ply="${m.ply}" fill="var(--${m.severity === 'inaccuracy' ? 'inacc' : m.severity})" stroke="var(--surface)" stroke-width="2.5"><title>${m.move_no}. ${esc(m.played)}${GLYPH[m.severity]}</title></circle>`;
   }).join('');
   $('#graph').innerHTML = `
-    <line x1="0" x2="1000" y1="60" y2="60" stroke="var(--felt-3)" stroke-width="1" vector-effect="non-scaling-stroke"/>
+    <line x1="0" x2="1000" y1="60" y2="60" stroke="var(--raised)" stroke-width="1" vector-effect="non-scaling-stroke"/>
     <polygon points="0,114 ${pts} 1000,114" fill="#eeeae0" fill-opacity=".07"/>
     <polyline points="${pts}" fill="none" stroke="#eeeae0" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>
-    <line id="gcur" y1="0" y2="120" stroke="var(--brass)" stroke-width="2" vector-effect="non-scaling-stroke"/>${marks}`;
+    <line id="gcur" y1="0" y2="120" stroke="var(--accent)" stroke-width="2" vector-effect="non-scaling-stroke"/>${marks}`;
 }
 function updateGraphCursor() { const x = S.ply / (cur().plies.length - 1 || 1) * 1000; $('#gcur')?.setAttribute('x1', x); $('#gcur')?.setAttribute('x2', x); }
 $('#graph').addEventListener('click', e => {
@@ -530,9 +531,14 @@ const NUDGE = {
 const arrow = (u, kind) => u ? { from: u.slice(0, 2), to: u.slice(2, 4), kind } : null;
 
 async function loadDrills() {
-  if (!S.L) S.L = await api(`/api/learn?site=${S.site}&user=${encodeURIComponent(S.user)}`).catch(() => null);
+  if (!S.L || !S.session) {   // /api/learn also carries today's session (progress, leak, habit)
+    S.L = await api(`/api/learn?site=${S.site}&user=${encodeURIComponent(S.user)}`).catch(() => null);
+    S.session = S.L?.session || null;
+    if (S.tab === 'drill' && S.sess?.step === 'progress') showDrill();   // the session start needs no puzzles yet
+  }
   const tags = S.L?.unit ? [S.L.unit.tag] : S.focus;
-  S.drills = await api(`/api/drills?site=${S.site}&user=${encodeURIComponent(S.user)}&tags=${tags.join(',')}`);
+  S.drillsReady = api(`/api/drills?site=${S.site}&user=${encodeURIComponent(S.user)}&tags=${tags.join(',')}`);
+  S.drills = await S.drillsReady;
   S.di = 0;
   renderLearnHead();
   if (S.tab === 'drill' && !S.T) showDrill();
@@ -541,32 +547,98 @@ async function loadDrills() {
 // the learning path header: which mode and how close the coach is to moving you on. It never says what the
 // next puzzle is about (that would give the answer away); a topic is named only once it's done.
 function renderLearnHead() {
-  const L = S.L, el = $('#learn-head'); if (!L || !L.unit) { el.innerHTML = ''; return; }
-  const u = L.unit;
+  const L = S.L, el = $('#learn-head'); if (!L || !L.unit || !S.sess) { el.innerHTML = ''; return; }
+  const u = L.unit, n = S.session?.n || 6, step = S.sess.step;
   const marks = Array.from({ length: u.need }, (_, i) => {
     const r = (u.recent || [])[i];
     return `<i class="${r == null ? '' : r === 1 ? 'ok' : r > 0 ? 'mid' : 'no'}"></i>`;
   }).join('');
+  const order = ['progress', 'puzzles', 'habit'], at = step === 'more' ? 1 : order.indexOf(step);
+  const cls = i => i < at ? 'done' : i === at ? 'now' : '';
+  const count = step === 'puzzles' ? ` <span>${Math.min(S.sess.done.length + 1, n)}/${n}</span>` : step === 'more' ? ` <span>${S.sess.done.length}</span>` : '';
   el.innerHTML = `
     <div class="lp-top">
-      <div class="lp-modes" role="list">
-        <span role="listitem" class="${L.mode === 'fix' ? 'on' : 'past'}">Fix mistakes</span>
-        <span role="listitem" class="${L.mode === 'elevate' ? 'on' : 'locked'}" ${L.unlocked ? '' : 'title="Unlocks when your mistakes are fixed"'}>Elevate your game</span>
-      </div>
-      <span class="lp-marks" title="Your last ${u.need} puzzles here. The coach moves you on at ${Math.round(.75 * 100)}%.">${marks}</span>
+      <ol class="ss-steps" aria-label="Today's session">
+        <li class="${cls(0)}">Progress</li><li class="${cls(1)}">Puzzles${count}</li><li class="${cls(2)}">Habit</li>
+      </ol>
+      <span class="lp-marks" title="Your last ${u.need} puzzles on this. The coach moves you on at 75%.">${marks}</span>
     </div>
     ${S.event ? `<p class="lp-event pop">${esc(S.event.text)}</p>` : ''}
-    ${!S.event && L.games_event ? L.games_event.map(e => `<p class="lp-event ${e.kind === 'back' ? 'bad' : ''}">${esc(e.text)}</p>`).join('') : ''}
-    ${(L.playing || []).map(p => `<div class="lp-play">
-        <p><b>In your games:</b> ${esc(p.play.habit)}</p>
-        <p class="lp-play-n"><span>${p.play.games} of ${p.play.need} games played</span>
-          <button class="btn ghost" type="button" data-check-games>Check my new games</button></p>
-      </div>`).join('')}`;
+    ${!S.event && step === 'progress' && L.games_event ? L.games_event.map(e => `<p class="lp-event ${e.kind === 'back' ? 'bad' : ''}">${esc(e.text)}</p>`).join('') : ''}`;
 }
 $('#learn-head').addEventListener('click', e => { if (e.target.closest('[data-check-games]')) $('#refresh').click(); });
 
+// ================================================================ today's session: progress → puzzles → habit
+const ago = t => {
+  const d = (Date.now() / 1000 - t) / 86400;
+  return d < 1 ? 'earlier today' : d < 2 ? 'yesterday' : d < 7 ? new Date(t * 1000).toLocaleDateString(undefined, { weekday: 'long' }) : `${Math.round(d)} days ago`;
+};
+const signed = d => d ? ` <b class="${d > 0 ? 'up' : 'down'}">${d > 0 ? '+' : '−'}${Math.abs(d)}</b>` : '';
+function sessionMoment() {   // their most recent game where this leak cost them
+  const tag = S.session?.leak?.tag; if (!tag) return null;
+  return (S.data.moments || []).filter(m => m.tags.includes(tag)).sort((a, b) => (b.end_time || 0) - (a.end_time || 0))[0] || null;
+}
+function renderSessionStart() {
+  if (!S.session) { $('#drill-body').innerHTML = ''; return; }   // still loading: say nothing rather than something wrong
+  const s = S.session, k = s.leak, m = sessionMoment();
+  renderLearnHead();
+  if (m) board.set({ fen: m.fen, flip: m.color === 'black', legal: [], lastMove: null, animate: false,
+    arrows: [arrow(m.played_uci, 'played')] });
+  const since = s.since && (s.since.rating != null || s.since.puzzle != null)
+    ? `<p class="ss-since"><span>Since ${esc(ago(s.since.at))}</span>
+        ${s.since.rating != null ? `<span>Rating <b>${s.since.rating}</b>${signed(s.since.rating_delta)}</span>` : ''}
+        ${s.since.puzzle != null ? `<span>Puzzles <b>${s.since.puzzle}</b>${signed(s.since.puzzle_delta)}</span>` : ''}</p>` : '';
+  if (!k) {
+    $('#drill-body').innerHTML = `${since}<h2 class="ss-leak">Nothing left to fix right now.</h2>
+      <p class="ss-fact">Play a few games, then press New games.</p>`;
+    return;
+  }
+  const fact = k.mode === 'fix' && k.count
+    ? `${k.count} times in your last ${k.games} games${k.worse ? ', more than players at your rating' : ''}.`
+    : k.mode === 'elevate' ? (S.L?.unit?.lesson || '') : '';
+  const play = s.play ? `<p class="ss-fact">${s.play.games} of ${s.play.need} games played with your habit.</p>` : '';
+  const dot = m && (m.color === 'white' ? '.' : '…');
+  const cap = m ? `<p class="ss-cap">You vs ${esc(m.opponent)}: <span class="mv">${m.move_no}${dot}${esc(m.played)}<span class="glyph g-${m.severity}">${GLYPH[m.severity]}</span></span></p>` : '';
+  $('#drill-body').innerHTML = `${since}
+    <h2 class="ss-leak">${esc(k.name)}</h2>
+    ${fact ? `<p class="ss-fact">${esc(fact)}</p>` : ''}${play}${cap}
+    <div class="t-actions"><button class="btn big" id="ss-go" type="button">Start puzzles</button>
+      ${m ? '<button class="btn ghost" id="ss-review" type="button">Review that game</button>' : ''}</div>`;
+}
+function renderSessionEnd() {
+  const s = S.session || {}, d = S.sess.done;
+  renderLearnHead();
+  const clean = d.filter(x => x === 1).length, helped = d.filter(x => x === .5).length, shown = d.filter(x => x === 0).length;
+  const tally = [[clean, 'clean'], [helped, 'with help'], [shown, 'shown']].filter(([n]) => n).map(([n, w]) => `${n} ${w}`).join(', ');
+  const habit = s.habit;
+  $('#drill-body').innerHTML = `
+    <h2 class="ss-leak">Session done</h2>
+    <p class="ss-fact ss-tally">${esc(tally)}</p>
+    ${habit ? `<p class="ss-lead">Take this into your next games:</p><p class="ss-habit">${esc(habit)}</p>` : ''}
+    ${s.play ? `<p class="ss-fact">${s.play.games} of ${s.play.need} games played with it.</p>` : ''}
+    <div class="t-actions">
+      ${s.play ? '<button class="btn big" type="button" data-check-games>Check my new games</button>' : ''}
+      <button class="btn ${s.play ? 'ghost' : 'big'}" id="ss-more" type="button">Keep practising</button>
+      <button class="btn ghost" id="ss-last" type="button">Review your last game</button>
+    </div>`;
+}
+$('#drill-body').addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.id === 'ss-go') { b.disabled = true; await S.drillsReady?.catch(() => {}); S.sess.step = 'puzzles'; renderLearnHead(); showDrill(); }
+  else if (b.id === 'ss-more') { S.sess.step = 'more'; renderLearnHead(); showDrill(); }
+  else if (b.dataset.checkGames != null) $('#refresh').click();
+  else if (b.id === 'ss-review' || b.id === 'ss-last') {
+    const m = b.id === 'ss-review' ? sessionMoment() : null, gid = m ? m.game_id : S.data.games[0]?.id;
+    if (!gid) return;
+    await openGame(gid, m ? m.ply : 0); S.lastPly = m ? m.ply : 0;
+    setTab('review');
+  }
+});
+
 function showDrill() {
   if (S.T && (S.T.mode === 'play' || S.T.d === S.drills[S.di])) { trainBoard(); return renderTrain(); }   // resume
+  if (S.sess?.step === 'progress') return renderSessionStart();
+  if (S.sess?.step === 'habit') return renderSessionEnd();
   const d = S.drills[S.di];
   if (!d) { S.T = null; $('#drill-body').innerHTML = '<p class="drill-q">All caught up.</p><p class="drill-hint">Play more games, then press New games.</p>'; return; }
   S.T = { mode: 'puzzle', d, start: d.fen, moves: [], fen: d.fen, legal: d.legal, color: d.color, kind: d.kind,
@@ -614,7 +686,7 @@ function renderTrain() {
       ${T.mode === 'play' ? '<button class="btn ghost" id="t-stop" type="button">Stop</button>' : '<button class="btn ghost" id="t-skip" type="button">Skip</button>'}`;
   }
   const src = T.d?.source, from = !src || src.mine ? 'Your game' : src.kind === 'lichess' ? 'lichess puzzle' : `From a ${src.rating || '?'} game`;
-  const meta = T.mode === 'puzzle' ? `<span>${from} · ${S.di + 1} / ${S.drills.length}</span>` : '';
+  const meta = T.mode === 'puzzle' ? `<span>${from}</span>` : '';
   $('#drill-body').innerHTML = `${head}${say}${why}<div class="t-actions">${actions}${meta}</div>${rate}`;
 }
 function trainBoard(extra = {}) {
@@ -758,6 +830,7 @@ async function finishPuzzle(j) {
     return renderTrain();
   }
   const solved = !T.revealed;
+  S.sess?.done.push(T.revealed ? 0 : T.hinted ? .5 : 1);
   if (!T.revealed) { T.say = T.hinted ? 'Solved, with help. It comes back tomorrow.' : 'Solved ✓'; T.tone = 'ok'; }
   else T.say += ' <span class="t-later">You’ll see this again in a few puzzles.</span>';
   const unit = S.L?.unit?.tag;
@@ -788,6 +861,11 @@ async function finishPuzzle(j) {
 
 function nextPuzzle() {
   S.T = null; S.di++;
+  if (S.sess?.step === 'puzzles' && S.sess.done.length >= (S.session?.n || 6)) {   // set done: hand over the habit
+    S.sess.step = 'habit'; S.event = null;
+    if (S.unitChanged) { S.unitChanged = false; loadDrills(); }
+    return renderSessionEnd();
+  }
   if (S.unitChanged || S.di >= S.drills.length) {   // the coach moved you on (or the queue ran out): new set for the new unit
     S.unitChanged = false;
     return loadDrills().then(() => { showDrill(); setTimeout(() => { S.event = null; }, 0); });
@@ -1001,8 +1079,7 @@ $('#key-form').addEventListener('submit', async e => {
   const q = new URLSearchParams(location.search);
   if (q.get('user')) {
     try {
-      await openPlayer(q.get('site') || 'chesscom', q.get('user'));
-      if (q.get('go') === 'learn' || q.get('go') === 'review') await enterDesk(null, q.get('go') === 'learn' ? 'drill' : 'review');   // deep link
+      await openPlayer(q.get('site') || 'chesscom', q.get('user'), q.get('go') === 'review' ? 'review' : 'drill');   // deep link
       return;
     } catch {}
   }

@@ -246,3 +246,54 @@ def check_games(player, games, analyses):
     if events:
         st["games_event"] = events
     return events
+
+
+# ---------------------------------------------------------------- today's session (facts only, no LLM)
+
+SESSION_N = 6            # puzzles in one session
+SESSION_GAP = 6 * 3600   # visits closer than this are the same session
+
+
+def session(player, v=None, now=None):
+    """What the coach hands the player on open: progress since last time, the leak, the habit for games.
+
+    Snapshots of rating / puzzle rating / leak rates are kept in player["sessions"] so the next visit can
+    say what changed. Everything here is a number the app measured; nothing is written by the LLM."""
+    import time
+    now = now or time.time()
+    v = v or view(player)
+    prof = player.get("profile") or {}
+    pats = {p["tag"]: p for p in prof.get("patterns", [])}
+    u = v.get("unit")
+    snaps = player.setdefault("sessions", [])
+    prev = next((s for s in reversed(snaps) if now - s["at"] >= SESSION_GAP), None)
+    cur = {"at": now, "rating": prof.get("rating_now"), "puzzle": player.get("train_rating"),
+           "rates": {t: p.get("rate") for t, p in pats.items()}}
+    if not snaps or now - snaps[-1]["at"] >= SESSION_GAP:
+        snaps.append(cur)
+        del snaps[:-30]
+
+    leak = None
+    if u:
+        tag, pat = u["tag"], pats.get(u["tag"], {})
+        leak = {"tag": tag, "name": u["name"], "mode": u["mode"], "count": pat.get("count"),
+                "games": prof.get("games"), "rate": pat.get("rate"), "peers": pat.get("peers"),
+                "worse": (pat.get("vs_peers") or 0) >= 1.25,
+                "before": (prev or {}).get("rates", {}).get(tag)}
+    since = None
+    if prev:
+        def delta(k):
+            a, b = prev.get(k), cur.get(k)
+            return None if a is None or b is None else b - a
+        since = {"at": prev["at"], "rating": cur["rating"], "rating_delta": delta("rating"),
+                 "puzzle": cur["puzzle"], "puzzle_delta": delta("puzzle")}
+    if u and u["mode"] == "fix":
+        habit = HABITS.get(u["tag"], HABITS["missed_tactic"])
+    elif u:
+        habit = CONCEPTS[u["tag"]][1].split(". ")[0].rstrip(".") + "."
+    else:
+        habit = None
+    play = next((p["play"] for p in v.get("playing", []) if u and p["tag"] == u["tag"]), None) \
+        or (v["playing"][0]["play"] if v.get("playing") else None)
+    return {"n": SESSION_N, "leak": leak, "since": since, "habit": habit, "play": play,
+            "first": prev is None}
