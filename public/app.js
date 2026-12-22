@@ -18,7 +18,7 @@ const S = {
   site: null, user: null, data: null, games: {}, gid: null, ply: 0, flip: false,
   focus: [], moments: [], mi: -1, tab: 'coach', drills: [], di: 0, variation: null, explain: {}, ex: null, lastPly: 0,
 };
-const board = new Board($('#board'), { interactive: true, onMove: uci => S.tab === 'drill' ? trainMove(uci) : S.tab === 'explore' ? exMove(uci) : null });
+const board = new Board($('#board'), { interactive: true, onMove: uci => S.tab === 'drill' ? (S.sess?.step === 'check' ? checkMove(uci) : trainMove(uci)) : S.tab === 'explore' ? exMove(uci) : null });
 const evalbar = new EvalBar($('#evalbar'));
 
 function show(view) {
@@ -169,7 +169,8 @@ async function enterDesk(tags, tab = 'drill') {
     S.L = await api('/api/learn/focus', { site: S.site, user: S.user, tags: mine === coachPicks ? [] : tags }).catch(() => null);
   }
   S.focus = [];
-  S.sess = { step: 'progress', done: [] }; S.session = null;
+  S.sess = { step: 'progress', done: [], checks: [], ci: 0, cst: null }; S.session = null; S.bcItems = null;
+  api(`/api/blundercheck?site=${S.site}&user=${encodeURIComponent(S.user)}&n=5`).then(r => { S.bcItems = r.items; }).catch(() => { S.bcItems = []; });
   show('app');
   applyFocus(); sizeGraph();
   if (S.data.games[0]) await openGame(S.data.games[0].id, 0);
@@ -395,7 +396,7 @@ panel.addEventListener('mouseover', e => {
   const u = r.dataset.uci;
   board.showHover([{ from: u.slice(0, 2), to: u.slice(2, 4), kind: r.dataset.kind === 'played' ? 'played' : 'hint' }]);
 });
-panel.addEventListener('mouseout', e => { if (e.target.closest('.mvref, [data-ex]')) board.showHover(S.tab === 'explore' ? exBestHover() : []); });
+panel.addEventListener('mouseout', e => { if (e.target.closest('.mvref, [data-ex], [data-plan]')) board.showHover(S.tab === 'explore' ? exBestHover() : []); });
 panel.addEventListener('focusin', e => { const r = e.target.closest('.mvref'); if (r) r.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); });
 panel.addEventListener('focusout', e => { if (e.target.closest('.mvref')) board.showHover([]); });
 panel.addEventListener('click', e => {
@@ -455,6 +456,7 @@ async function exShow(first = false) {
   const h = S.ex.hist.at(-1), req = ++S.ex.req;
   $('#ex-eval').textContent = '…'; $('#ex-depth').textContent = '';
   $('#ex-lines').innerHTML = '<li class="empty thinking">Stockfish</li>';
+  $('#ex-plan').innerHTML = '';
   board.showHover([]);
   renderTrail();
   $('#nav-pos').textContent = S.ex.hist.length > 1 ? `Explore: ${S.ex.hist.length - 1} move${S.ex.hist.length > 2 ? 's' : ''} in` : 'Explore';
@@ -478,8 +480,19 @@ async function exShow(first = false) {
       return `<li><span class="ex-score ${fav ? 'w' : 'b'}">${esc(l.score)}</span><span class="ex-moves">${moves}</span></li>`;
     }).join('');
     S.ex.lines = r.lines;
+    S.ex.plan = r.plan;
+    renderPlan(r.plan);
     board.showHover(exBestHover());
   } catch (err) { $('#ex-lines').innerHTML = `<li class="empty">${esc(err.message)}</li>`; }
+}
+// the plan: Stockfish's top line, named in a coach's words (coach/plan.py). Each idea shows the engine's move.
+function renderPlan(p) {
+  const el = $('#ex-plan');
+  if (!p || (!p.ideas.length && !p.stance)) { el.innerHTML = ''; return; }
+  const side = p.side === 'white' ? 'White' : 'Black';
+  el.innerHTML = `<h3 class="plan-h">${side}'s plan</h3>` +
+    p.ideas.map((x, i) => `<p class="plan-i"><button class="lm" type="button" data-plan="${i}">${esc(x.san)}</button>${esc(x.text)}</p>`).join('') +
+    (p.stance ? `<p class="plan-s">${esc(p.stance)}</p>` : '');
 }
 function renderTrail() {
   $('#ex-trail').innerHTML = S.ex.hist.length > 1 ? `<button class="lm" data-trail="0">Start</button>` +
@@ -495,6 +508,12 @@ async function exMove(uci) {
 }
 function exTo(i) { if (!S.ex || i < 0) return; S.ex.hist = S.ex.hist.slice(0, i + 1); exShow(); }
 $('#pane-explore').addEventListener('click', e => {
+  const pl = e.target.closest('[data-plan]');
+  if (pl) {   // walk the engine line up to the plan's move
+    const l = S.ex.lines[0], k = S.ex.plan.ideas[+pl.dataset.plan].at;
+    for (let j = 0; j <= k; j++) S.ex.hist.push({ fen: l.fens[j], san: l.san[j], uci: l.uci[j] });
+    return exShow();
+  }
   const b = e.target.closest('[data-ex]');
   if (b) {
     const l = S.ex.lines[+b.dataset.ex], k = +b.dataset.k;
@@ -504,6 +523,8 @@ $('#pane-explore').addEventListener('click', e => {
   const t = e.target.closest('[data-trail]'); if (t) exTo(+t.dataset.trail);
 });
 $('#pane-explore').addEventListener('mouseover', e => {
+  const pl = e.target.closest('[data-plan]');
+  if (pl) { const u = S.ex.plan.ideas[+pl.dataset.plan].uci; return board.showHover([{ from: u.slice(0, 2), to: u.slice(2, 4), kind: 'best' }]); }
   const b = e.target.closest('[data-ex]'); if (!b) return;
   const u = S.ex.lines[+b.dataset.ex].uci[+b.dataset.k];
   board.showHover([{ from: u.slice(0, 2), to: u.slice(2, 4), kind: 'hint' }]);
@@ -553,13 +574,14 @@ function renderLearnHead() {
     const r = (u.recent || [])[i];
     return `<i class="${r == null ? '' : r === 1 ? 'ok' : r > 0 ? 'mid' : 'no'}"></i>`;
   }).join('');
-  const order = ['progress', 'puzzles', 'habit'], at = step === 'more' ? 1 : order.indexOf(step);
+  const order = ['progress', 'puzzles', 'check', 'habit'], at = step === 'more' ? 1 : order.indexOf(step);
   const cls = i => i < at ? 'done' : i === at ? 'now' : '';
   const count = step === 'puzzles' ? ` <span>${Math.min(S.sess.done.length + 1, n)}/${n}</span>` : step === 'more' ? ` <span>${S.sess.done.length}</span>` : '';
+  const ccount = step === 'check' && S.bcItems?.length ? ` <span>${S.sess.ci + 1}/${S.bcItems.length}</span>` : '';
   el.innerHTML = `
     <div class="lp-top">
       <ol class="ss-steps" aria-label="Today's session">
-        <li class="${cls(0)}">Progress</li><li class="${cls(1)}">Puzzles${count}</li><li class="${cls(2)}">Habit</li>
+        <li class="${cls(0)}">Progress</li><li class="${cls(1)}">Puzzles${count}</li><li class="${cls(2)}">Blunder check${ccount}</li><li class="${cls(3)}">Habit</li>
       </ol>
       <span class="lp-marks" title="Your last ${u.need} puzzles on this. The coach moves you on at 75%.">${marks}</span>
     </div>
@@ -610,10 +632,11 @@ function renderSessionEnd() {
   renderLearnHead();
   const clean = d.filter(x => x === 1).length, helped = d.filter(x => x === .5).length, shown = d.filter(x => x === 0).length;
   const tally = [[clean, 'clean'], [helped, 'with help'], [shown, 'shown']].filter(([n]) => n).map(([n, w]) => `${n} ${w}`).join(', ');
+  const cs = S.sess.checks, checks = cs.length ? `Blunder check: ${cs.filter(Boolean).length} of ${cs.length} right.` : '';
   const habit = s.habit;
   $('#drill-body').innerHTML = `
     <h2 class="ss-leak">Session done</h2>
-    <p class="ss-fact ss-tally">${esc(tally)}</p>
+    <p class="ss-fact">${tally ? 'Puzzles: ' + esc(tally) + '.' : ''}</p>${checks ? `<p class="ss-fact">${esc(checks)}</p>` : ''}
     ${habit ? `<p class="ss-lead">Take this into your next games:</p><p class="ss-habit">${esc(habit)}</p>` : ''}
     ${s.play ? `<p class="ss-fact">${s.play.games} of ${s.play.need} games played with it.</p>` : ''}
     <div class="t-actions">
@@ -635,9 +658,77 @@ $('#drill-body').addEventListener('click', async e => {
   }
 });
 
+// ================================================================ blunder check: your own move, safe or blunder?
+// Built from your games (coach/blundercheck.py). Call it right; if it's a blunder, play their punishing reply.
+function renderCheck() {
+  const it = S.bcItems?.[S.sess.ci];
+  if (!it) { S.sess.step = 'habit'; return renderSessionEnd(); }
+  const st = S.sess.cst || (S.sess.cst = { phase: 'ask', miss: 0 });
+  S.T = null;
+  renderLearnHead();
+  const flip = it.color === 'black', mv = `${it.move_no}${it.color === 'white' ? '.' : '…'}${it.san}`;
+  const reply = it.verdict === 'blunder' ? `<p class="ss-fact"><b class="mv">${esc(it.reply_san)}</b> ${esc(it.why)}.</p>` : '';
+  let body;
+  if (st.phase === 'ask') {
+    board.set({ fen: it.fen, flip, legal: [], lastMove: null, arrows: [arrow(it.uci, 'hint')], animate: false });
+    body = `<h2 class="ss-leak">${esc(mv)}: safe?</h2>
+      <p class="ss-fact">You vs ${esc(it.opponent || 'them')}. Look at their checks and captures after it.</p>
+      <div class="t-actions"><button class="btn" type="button" data-bc="safe">Safe</button><button class="btn" type="button" data-bc="blunder">Blunder</button></div>`;
+  } else if (st.phase === 'find') {
+    board.set({ fen: it.after_fen, flip, legal: it.legal_after, lastMove: it.uci, animate: !st.miss,
+      arrows: st.miss >= 2 ? [arrow(it.reply_uci, 'hint')] : [] });
+    body = `<h2 class="ss-leak">Right. Now play their reply.</h2>
+      <p class="ss-fact">${st.miss ? 'Not that one. ' : ''}You're moving for ${esc(it.opponent || 'them')}.</p>
+      <div class="t-actions"><button class="btn ghost" type="button" data-bc="show">Show me</button></div>`;
+  } else {
+    const showReply = it.verdict === 'blunder';
+    board.set({ fen: showReply ? it.after_fen : it.fen, flip, legal: [], lastMove: showReply ? it.uci : null, animate: false,
+      arrows: showReply ? [arrow(it.reply_uci, 'bad')] : [arrow(it.uci, 'best')] });
+    const head = it.verdict === 'safe' ? (st.right ? 'Right: safe.' : 'It was safe.')
+      : !st.right ? 'Blunder.' : st.found ? 'Found it.' : 'Right, it was a blunder.';
+    body = `<h2 class="ss-leak ${st.right ? 'ok' : 'no'}">${head}</h2>
+      ${it.verdict === 'safe' ? '<p class="ss-fact">Stockfish finds nothing for them after it.</p>' : reply}
+      ${it.verdict === 'blunder' && !st.found ? `<p class="ss-habit-s">${esc('Before you move, look at every check and capture they have after it.')}</p>` : ''}
+      <div class="t-actions"><button class="btn big" type="button" data-bc="next">Next</button></div>`;
+  }
+  $('#drill-body').innerHTML = body;
+}
+function checkDone(right, found = false) {
+  const it = S.bcItems[S.sess.ci];
+  Object.assign(S.sess.cst, { phase: 'done', right, found });
+  S.sess.checks.push(right);
+  api('/api/blundercheck/result', { site: S.site, user: S.user, key: it.key, right }).catch(() => {});
+  renderCheck();
+}
+async function checkMove(uci) {
+  const it = S.bcItems?.[S.sess.ci], st = S.sess.cst;
+  if (!it || st?.phase !== 'find' || st.busy) return;
+  let ok = uci === it.reply_uci;
+  if (!ok) {   // another reply counts if Stockfish rates it as good for them
+    st.busy = true;
+    try { ok = (await api('/api/train/judge', { fen: it.after_fen, uci, threshold: 6 })).ok; } catch { ok = false; }
+    st.busy = false;
+  }
+  if (ok) return checkDone(true, true);
+  st.miss++;
+  board.bounce(it.after_fen, { legal: it.legal_after });
+  if (st.miss >= 3) return checkDone(true, false);
+  if (st.miss === 2) return setTimeout(renderCheck, 450);   // after the bounce: show the hint arrow
+  const f = $('#drill-body .ss-fact'); if (f) f.textContent = `Not that one. You're moving for ${it.opponent || 'them'}.`;
+}
+$('#drill-body').addEventListener('click', e => {
+  const b = e.target.closest('[data-bc]'); if (!b) return;
+  const it = S.bcItems?.[S.sess.ci], st = S.sess.cst, a = b.dataset.bc;
+  if (a === 'next') { S.sess.ci++; S.sess.cst = null; return showDrill(); }
+  if (a === 'show') return checkDone(true, false);
+  if (a === 'safe') return checkDone(it.verdict === 'safe');
+  if (a === 'blunder') { if (it.verdict === 'blunder') { st.phase = 'find'; return renderCheck(); } return checkDone(false); }
+});
+
 function showDrill() {
   if (S.T && (S.T.mode === 'play' || S.T.d === S.drills[S.di])) { trainBoard(); return renderTrain(); }   // resume
   if (S.sess?.step === 'progress') return renderSessionStart();
+  if (S.sess?.step === 'check') return renderCheck();
   if (S.sess?.step === 'habit') return renderSessionEnd();
   const d = S.drills[S.di];
   if (!d) { S.T = null; $('#drill-body').innerHTML = '<p class="drill-q">All caught up.</p><p class="drill-hint">Play more games, then press New games.</p>'; return; }
@@ -862,9 +953,9 @@ async function finishPuzzle(j) {
 function nextPuzzle() {
   S.T = null; S.di++;
   if (S.sess?.step === 'puzzles' && S.sess.done.length >= (S.session?.n || 6)) {   // set done: hand over the habit
-    S.sess.step = 'habit'; S.event = null;
+    S.sess.step = S.bcItems?.length ? 'check' : 'habit'; S.event = null;
     if (S.unitChanged) { S.unitChanged = false; loadDrills(); }
-    return renderSessionEnd();
+    return showDrill();
   }
   if (S.unitChanged || S.di >= S.drills.length) {   // the coach moved you on (or the queue ran out): new set for the new unit
     S.unitChanged = false;

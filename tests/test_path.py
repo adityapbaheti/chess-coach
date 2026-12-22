@@ -65,3 +65,17 @@ def test_same_session_does_not_add_snapshots():
     path.session(p, now=1_000_000)
     s = path.session(p, now=1_000_000 + 60)
     assert len(p["sessions"]) == 1 and s["since"] is None
+
+
+def test_running_game_target_sets_the_habit():
+    p = player()
+    for _ in range(path.MASTER_N):
+        path.record(p, "hung_piece", solved=True, hinted=False)   # starts hung_piece's game target
+    s = path.session(p, now=2_000_000)
+    assert s["play"] and s["habit"] == path.HABITS["hung_piece"]
+
+
+def test_elevate_habit_is_a_habit_not_the_lesson():
+    for tag, h in path.ELEVATE_HABITS.items():
+        assert h != path.CONCEPTS[tag][1] and len(h) < 110
+    assert set(path.ELEVATE_HABITS) == set(path.CONCEPTS)

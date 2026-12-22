@@ -33,7 +33,7 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
-.clock, .tbl, .nav-pos, .swing, .badge, .cost .ct, .movelist, .eb-num { font-variant-numeric: tabular-nums; }
+.clock, .tbl, .nav-pos, .swing, .badge, .cost .ct, .movelist { font-variant-numeric: tabular-nums; }
 html { background: var(--bg); color: var(--text); }
 body {
   margin: 0; font-family: var(--font); font-size: 16px; line-height: 1.5; min-height: 100vh;
@@ -136,10 +136,10 @@ h3 { font-size: 17px; font-weight: 700; }
 .interactive .cb-board, #board.interactive .cb-board { cursor: pointer; }
 
 /* eval bar */
-.evalbar { position: relative; width: 16px; border-radius: 3px; overflow: hidden; background: var(--bg); }
+.evalbar { position: relative; width: 20px; border-radius: 3px; overflow: hidden; background: var(--raised); }
 .eb-white { position: absolute; left: 0; right: 0; bottom: 0; background: #eeeae0; transition: height .35s ease; }
 .evalbar.flip .eb-white { top: 0; bottom: auto; }
-.eb-num { position: absolute; left: 0; right: 0; bottom: 5px; font-size: 9px; font-weight: 800; text-align: center; color: #eeeae0; letter-spacing: -.03em; }
+.eb-num { position: absolute; left: 0; right: 0; bottom: 5px; font-size: 8.5px; font-weight: 800; text-align: center; color: #eeeae0; letter-spacing: -.03em; }
 .eb-num.at-top { bottom: auto; top: 5px; }
 .eb-num.on-white { color: #2b2f2c; }
 
@@ -602,3 +602,15 @@ html { overflow-x: hidden; }
 .ss-habit { margin: 0 0 1.25rem; font-size: 19px; font-weight: 700; line-height: 1.35; color: var(--text); max-width: 30rem; }
 #drill-body .t-actions { flex-wrap: wrap; }
 #learn-head .lp-event { margin: .9rem 0 0; line-height: 1.45; }
+
+/* explore: the plan above the engine lines */
+.ex-plan:empty { display: none; }
+.ex-plan { margin: 0 0 1.1rem; padding-bottom: 1rem; border-bottom: 1px solid var(--line); }
+.plan-h { margin: 0 0 .5rem; font-size: 15px; font-weight: 800; }
+.plan-i { display: flex; align-items: baseline; gap: .6rem; margin: 0 0 .35rem; line-height: 1.4; }
+.plan-i .lm { flex: none; min-width: 3.4rem; font-weight: 700; color: var(--good); }
+.plan-s { margin: .5rem 0 0; color: var(--dim); font-size: 14px; }
+.ss-leak.ok { color: var(--good); }
+.ss-leak.no { color: var(--blunder); }
+.ss-fact .mv { color: var(--text); }
+.ss-habit-s { margin: .9rem 0 1.1rem; font-weight: 700; line-height: 1.4; max-width: 30rem; }

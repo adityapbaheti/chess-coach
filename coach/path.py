@@ -59,6 +59,15 @@ CONCEPTS = {
                    "With no tactic on the board, play with a plan: the side where you're stronger, the pawn break "
                    "that opens it, and the piece that belongs there."),
 }
+# Elevate: the one thinking habit per concept, for the player's games (fixed text, never the LLM)
+ELEVATE_HABITS = {
+    "passive_piece": "Every few moves, find your worst piece and give it a better square.",
+    "development": "In the opening, move each piece once, castle, then connect your rooks.",
+    "king_safety": "Before a pawn move near your king, ask which squares it gives up.",
+    "pawn_structure": "Before a pawn move, ask what it weakens: pawns can't go back.",
+    "endgame_technique": "When the queens come off, bring your king to the centre first.",
+    "positional": "With no tactic, pick a plan: your stronger side, the break that opens it, the piece that goes there.",
+}
 ELEVATE_ORDER = ["passive_piece", "development", "king_safety", "pawn_structure", "endgame_technique", "positional"]
 
 
@@ -287,13 +296,16 @@ def session(player, v=None, now=None):
             return None if a is None or b is None else b - a
         since = {"at": prev["at"], "rating": cur["rating"], "rating_delta": delta("rating"),
                  "puzzle": cur["puzzle"], "puzzle_delta": delta("puzzle")}
-    if u and u["mode"] == "fix":
-        habit = HABITS.get(u["tag"], HABITS["missed_tactic"])
-    elif u:
-        habit = CONCEPTS[u["tag"]][1].split(". ")[0].rstrip(".") + "."
-    else:
-        habit = None
+    # the habit for their games: a running game target wins (that's what "New games" will judge)
     play = next((p["play"] for p in v.get("playing", []) if u and p["tag"] == u["tag"]), None) \
         or (v["playing"][0]["play"] if v.get("playing") else None)
+    if play:
+        habit = play["habit"]
+    elif u and u["mode"] == "fix":
+        habit = HABITS.get(u["tag"], HABITS["missed_tactic"])
+    elif u:
+        habit = ELEVATE_HABITS.get(u["tag"])
+    else:
+        habit = None
     return {"n": SESSION_N, "leak": leak, "since": since, "habit": habit, "play": play,
             "first": prev is None}

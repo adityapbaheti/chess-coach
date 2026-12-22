@@ -22,7 +22,7 @@ import chess.pgn
 from coach import coach, llm
 from coach.engine import DB, Engine, score_win_pct
 from coach.fetch import puzzle_rating, FetchError, fetch_games
-from coach import levels, path as learn_path
+from coach import levels, path as learn_path, plan as plan_mod, blundercheck
 from coach.motifs import TAGS, VERSION as ANALYSIS_VERSION, analyze_game
 from coach.profile import build_profile
 
@@ -437,6 +437,9 @@ def explore(fen, multipv=3, depth=16):
             b.push(mv)
             fens.append(b.fen())
         out["lines"].append({"score": text, "cp": cp, "mate": mate, "san": sans, "uci": [m.uci() for m in pv], "fens": fens})
+    if infos and infos[0].get("pv"):   # the plan reads the top line: no extra engine time
+        s = infos[0]["score"].pov(board.turn)
+        out["plan"] = plan_mod.ideas(board, out["lines"][0]["uci"], score_win_pct({"cp": s.score(), "mate": s.mate()}))
     return out
 
 
@@ -657,6 +660,12 @@ class Handler(BaseHTTPRequestHandler):
                     if len(learn_path._proof(player)) != n or len(player["sessions"]) != k:   # new game target / new session
                         coach.save_player(player)
                 return self.send_json(v)
+            if u.path == "/api/blundercheck":
+                player = coach.load_player(q["site"], q["user"])
+                games, analyses = load_set(player)
+                seen = (player.get("blundercheck") or {}).get("seen", [])
+                return self.send_json({"items": blundercheck.pick(games, analyses, int(q.get("n", 5)), seen),
+                                       "habit": blundercheck.HABIT})
             if u.path == "/api/drills":
                 player = coach.load_player(q["site"], q["user"])
                 tags = [t for t in q.get("tags", "").split(",") if t]
@@ -779,6 +788,15 @@ class Handler(BaseHTTPRequestHandler):
                     coach.save_player(player)
                 return self.send_json({"streak": h["streak"], "due": h["due"], "rating": player["train_rating"],
                                        "delta": player["train_rating"] - old, "learn": learn, "event": event})
+            if u.path == "/api/blundercheck/result":
+                with player_lock(d["site"], d["user"]):
+                    player = coach.load_player(d["site"], d["user"])
+                    bcs = player.setdefault("blundercheck", {"seen": [], "results": []})
+                    bcs["seen"] = (bcs["seen"] + [d["key"]])[-300:]
+                    bcs["results"] = (bcs["results"] + [bool(d.get("right"))])[-50:]
+                    coach.save_player(player)
+                r = bcs["results"]
+                return self.send_json({"right": sum(r), "of": len(r)})
             if u.path == "/api/learn/focus":
                 with player_lock(d["site"], d["user"]):
                     player = coach.load_player(d["site"], d["user"])
